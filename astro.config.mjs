@@ -8,7 +8,7 @@ import { web9Blocks } from "@web9/blocks";
 
 export default defineConfig({
 	// Canonical origin for absolute URLs (RSS, OG, SEO). Never derive it from the request Host header.
-	site: "https://www.web9.ai",
+	site: "https://web9.tijiai.com",
 	output: "server",
 	// Old Docusaurus feeds. EmDash's redirect table cannot hold these: its middleware skips any path with
 	// a file extension (plan 2 Task 10).

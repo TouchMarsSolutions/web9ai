@@ -17,7 +17,7 @@ import PostCard from "../../components/PostCard.astro";
 import { getReadingTime } from "../../utils/reading-time";
 import { resolveBlogSiteIdentity } from "../../utils/site-identity";
 
-const SITE_ORIGIN = (Astro.site ?? new URL("https://www.web9.ai")).origin;
+const SITE_ORIGIN = (Astro.site ?? new URL("https://web9.tijiai.com")).origin;
 const slug = decodeSlug(Astro.params.slug);
 
 if (!slug) {
