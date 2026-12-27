@@ -158,7 +158,8 @@ describe("blocksToMarkdown", () => {
 					],
 				},
 			]);
-			expect(md).toContain("| **[one](https://t.test/)** | [two](https://c.test/)[-x](https://table-wins.test/) | three |");
+			// emdash 1.8 writes the link outside the emphasis ([**one**](…)); 1.3 wrote **[one](…)**. Both render the same.
+			expect(md).toContain("| [**one**](https://t.test/) | [two](https://c.test/)[-x](https://table-wins.test/) | three |");
 		});
 	});
 
@@ -215,7 +216,9 @@ describe("blocksToMarkdown", () => {
 			expect(md).toContain("```\n[e](/v)\n```");
 			expect(md).toContain("~~~md\n[f](/u)\n~~~");
 			expect(md).toContain("After [g](https://www.web9.ai/t)");
-			expect(md).toContain("[`inline`](https://www.web9.ai/h) and `[i](/s)`");
+			// The second span is plain text that only looks like code: emdash 1.8 escapes its backticks and brackets (1.3
+			// wrote them as they were), so it is neither code nor a link, and stays relative either way.
+			expect(md).toContain("[`inline`](https://www.web9.ai/h) and \\`\\[i\\](/s)\\`");
 		});
 		it("makes links absolute again after a fence closes, and not inside an unclosed fence", () => {
 			const md = blocksToMarkdown([{ _type: "callout", body: "````\n```\n[a](/x)\n```\n````\n[b](/y)\n\n```\n[c](/z)" }], { origin: "https://www.web9.ai" });

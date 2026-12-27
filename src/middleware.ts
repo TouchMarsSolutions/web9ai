@@ -8,8 +8,9 @@ const json = (status: number, body: object) =>
 // before the route. core's routes match on the decoded path string, and the URL on the context is re-normalized by
 // the URL setter (a backslash becomes a slash, dot segments resolve), so a check on the URL's path can disagree with
 // the router. The gate therefore keys on routePattern, the route Astro matched, and never reads the URL.
-// core refuses a body over 10 MiB only when Content-Length declares it; a chunked body is parsed with no cap. So on a
-// gated route the gate answers a body over MAX_GATED_BODY_BYTES itself (413) and never hands one to the route unread.
+// The gate buffers the body before the route reads it, so it caps its own read: on a gated route it answers a body
+// over MAX_GATED_BODY_BYTES itself (413) and never hands one to the route unread. (core counts the bytes too since
+// emdash 1.8; before, it refused only a declared Content-Length.)
 export const onRequest = defineMiddleware(async ({ request, routePattern }, next) => {
 	if (!gatedRequest(request.method, routePattern)) return next();
 	const tooLarge = () => {

@@ -1,4 +1,4 @@
-// The write gate (lib/write-gate.mjs) knows core's write paths as of emdash 1.3. These snapshots fail when an emdash
+// The write gate (lib/write-gate.mjs) knows core's write paths as of emdash 1.8. These snapshots fail when an emdash
 // upgrade adds an MCP tool or a REST route in a gated area, renames a route pattern the gate keys on, or adds, drops or
 // renames a field of a tool's arguments or a route's body that the gate reads: re-check the gate against it, then update
 // the snapshot (spec 2026-10-17 §3.1). emdash ships its src/, so the files are read from node_modules; a missing file
@@ -84,13 +84,18 @@ describe("core write paths the gate was checked against", () => {
 			"byline_delete", "byline_translations", "schema_list_collections", "schema_get_collection", "schema_list_block_types",
 			"schema_get_block_type", "schema_create_block_type", "schema_update_block_type", "schema_activate_block_type_version",
 			"schema_create_collection", "schema_delete_collection", "schema_update_collection", "schema_create_field", "schema_delete_field",
-			"schema_update_field", "media_list", "media_create", "media_upload", "media_get", "media_update", "media_delete",
+			"schema_update_field", "schema_reorder_fields", "media_list", "media_create", "media_upload", "media_get", "media_update", "media_delete",
 			"media_usage_repair", "search", "taxonomy_list", "taxonomy_get", "taxonomy_create", "taxonomy_update", "taxonomy_delete",
 			"taxonomy_list_terms", "taxonomy_create_term", "taxonomy_update_term", "taxonomy_delete_term", "taxonomy_term_translations",
 			"menu_list", "menu_get", "menu_translations", "menu_create", "menu_update", "menu_delete", "menu_set_items", "revision_list",
-			"revision_restore", "settings_get", "settings_update", "site_transfer_capabilities", "site_export_start", "site_export_status",
-			"site_import_analyze", "site_import_start", "site_import_status", "site_import_resume", "site_import_receipt",
+			"revision_restore", "settings_get", "settings_update", "editorial_thread_list", "editorial_mentionable_list",
+			"editorial_thread_create", "editorial_comment_create", "editorial_thread_resolve", "site_transfer_capabilities", "site_export_start",
+			"site_export_status", "site_import_analyze", "site_import_start", "site_import_status", "site_import_resume", "site_import_receipt",
 		]);
+		// Since 1.3 (checked for 1.8): schema_reorder_fields needs schema:write and an admin, and writes no string. The
+		// editorial_* tools (content:read / content:write, so the AI Editor's token reaches them) write staff comments on an
+		// entry: plain text that only the admin and the signed-in toolbar show, every string capped by core
+		// (api/schemas/editorial-comments.ts, pinned below). Nothing in them reaches a public page, so the gate reads none.
 	});
 	it("REST routes under content, menus and taxonomies", () => {
 		const routes = (area) => readdirSync(core(`astro/routes/api/${area}`), { recursive: true }).filter((f) => f.endsWith(".ts")).sort();
@@ -99,8 +104,12 @@ describe("core write paths the gate was checked against", () => {
 			"[collection]/[id]/lock.ts", "[collection]/[id]/permanent.ts", "[collection]/[id]/plugin-extensions/[pluginId]/[kind]/[extensionId].ts",
 			"[collection]/[id]/preview-url.ts", "[collection]/[id]/publish.ts", "[collection]/[id]/references/[relation]/children.ts",
 			"[collection]/[id]/references/[relation]/parents.ts", "[collection]/[id]/restore.ts", "[collection]/[id]/revisions.ts",
-			"[collection]/[id]/schedule.ts", "[collection]/[id]/terms/[taxonomy].ts", "[collection]/[id]/translations.ts",
-			"[collection]/[id]/unpublish.ts", "[collection]/authors.ts", "[collection]/index.ts", "[collection]/trash.ts",
+			"[collection]/[id]/revisions/editors.ts", "[collection]/[id]/room.ts", "[collection]/[id]/schedule.ts",
+			"[collection]/[id]/terms/[taxonomy].ts", "[collection]/[id]/threads/[threadId]/comments/[commentId].ts",
+			"[collection]/[id]/threads/[threadId]/comments/index.ts", "[collection]/[id]/threads/[threadId]/index.ts",
+			"[collection]/[id]/threads/anchors.ts", "[collection]/[id]/threads/index.ts", "[collection]/[id]/threads/mentionable.ts",
+			"[collection]/[id]/translations.ts", "[collection]/[id]/unpublish.ts", "[collection]/authors.ts", "[collection]/index.ts",
+			"[collection]/trash.ts",
 		]);
 		expect(routes("menus")).toEqual(["[name].ts", "[name]/items.ts", "[name]/items/[id].ts", "[name]/reorder.ts", "[name]/translations.ts", "index.ts"]);
 		expect(routes("taxonomies")).toEqual([
@@ -111,10 +120,16 @@ describe("core write paths the gate was checked against", () => {
 		expect(routes("widget-areas")).toEqual(["[name].ts", "[name]/reorder.ts", "[name]/widgets.ts", "[name]/widgets/[id].ts", "index.ts"]);
 	});
 	it("the 413 bodies payloadTooLarge copies: core's parseBody and the MCP SDK's request body limit", () => {
-		// parseBody refuses only a declared Content-Length over 10 MiB (it reads a chunked body without a cap), which is why the gate answers 413 itself
+		// Since emdash 1.8 parseBody reads through the bounded reader (api/request-body.ts), which counts the bytes it reads, so
+		// core refuses a chunked body over 10 MiB too (1.3 refused only a declared Content-Length). The gate still caps its own
+		// read at the same size, because it buffers the body before the route does. The next test pins that every gated route
+		// calls parseBody(request, schema) with no third argument, that is with this default budget.
 		const parse = readFileSync(core("api/parse.ts"), "utf8");
-		expect(parse).toContain("const MAX_BODY_SIZE = 10 * 1024 * 1024;");
-		expect(parse).toContain('if (contentLength && parseInt(contentLength, 10) > MAX_BODY_SIZE) {\n\t\treturn apiError("PAYLOAD_TOO_LARGE", "Request body too large", 413);');
+		expect(parse).toContain("const maxBytes = options.maxBytes ?? DEFAULT_REQUEST_BODY_BYTES;");
+		expect(parse).toContain("if (error instanceof BodyTooLargeError) return bodyTooLargeResponse();");
+		const bounded = readFileSync(core("api/request-body.ts"), "utf8");
+		expect(bounded).toContain("export const DEFAULT_REQUEST_BODY_BYTES = 10 * 1024 * 1024;");
+		expect(bounded).toContain('export function bodyTooLargeResponse(): Response {\n\treturn apiError("PAYLOAD_TOO_LARGE", "Request body too large", 413);');
 		// The one SDK copy emdash resolves (no nested node_modules/emdash/node_modules/@modelcontextprotocol)
 		expect(() => readdirSync(new URL("../../node_modules/emdash/node_modules/@modelcontextprotocol", import.meta.url))).toThrow();
 		const body = readFileSync(sdk("requestBody.js"), "utf8");
@@ -194,17 +209,42 @@ describe("core write paths the gate was checked against", () => {
 		expect(Object.keys(content("contentCreateBody"))).toEqual([
 			"data", "slug", "status", "bylines", "locale", "translationOf", "seo", "taxonomies", "references", "publishedAt", "createdAt", "migrateBlocks", "replaceBlocks",
 		]);
+		// `expected` (1.8) is what the save was based on: core compares its bylines and references with the stored ones and
+		// answers 409 LIST_CONFLICT on a difference. It stores nothing from it, so expected.bylines[].roleLabel is not gated.
 		expect(Object.keys(content("contentUpdateBody"))).toEqual([
-			"data", "slug", "status", "authorId", "bylines", "_rev", "skipRevision", "overrideLock", "seo", "taxonomies", "references", "publishedAt", "migrateBlocks", "replaceBlocks",
+			"data", "slug", "status", "authorId", "bylines", "_rev", "skipRevision", "overrideLock", "seo", "taxonomies", "references", "expected", "publishedAt", "migrateBlocks", "replaceBlocks",
 		]);
+		expect(content("contentUpdateBody").expected).toMatch(/^z \.object\(\{ bylines: z\.array\(contentBylineInputSchema\)\.optional\(\), references: /);
 		expect(schema("menus.ts", "createMenuItemBody")).toEqual(["type", "label", "referenceCollection", "referenceId", "customUrl", "target", "titleAttr", "cssClasses", "parentId", "sortOrder"]);
-		expect(schema("menus.ts", "updateMenuItemBody")).toEqual(["label", "customUrl", "target", "titleAttr", "cssClasses", "parentId", "sortOrder"]);
+		// An update can change what the item links to since 1.8 (type, referenceCollection, referenceId), as a create could
+		// already: the four strings the gate reads are the same on both routes.
+		expect(schema("menus.ts", "updateMenuItemBody")).toEqual(["label", "type", "referenceCollection", "referenceId", "customUrl", "target", "titleAttr", "cssClasses", "parentId", "sortOrder"]);
 		expect(schema("taxonomies.ts", "createTermBody")).toEqual(["slug", "label", "parentId", "description", "locale", "translationOf"]);
 		expect(schema("taxonomies.ts", "updateTermBody")).toEqual(["slug", "label", "parentId", "description"]);
 		expect(Object.keys(objectFields(route("taxonomies/[name]/terms/[slug]/translations.ts"), "const createTermTranslationBody = z"))).toEqual(["locale", "label", "slug"]);
 		expect(schema("bylines.ts", "bylineCreateBody")).toEqual(["slug", "displayName", "bio", "avatarMediaId", "websiteUrl", "userId", "isGuest", "locale", "translationOf", "customFields"]);
 		expect(schema("bylines.ts", "bylineUpdateBody")).toEqual(["slug", "displayName", "bio", "avatarMediaId", "websiteUrl", "userId", "isGuest", "customFields"]);
 		expect(schema("bylines.ts", "bylineTranslationCreateBody")).toEqual(["locale", "slug", "displayName", "bio", "avatarMediaId", "websiteUrl"]);
+	});
+	it("write paths added since 1.3 that neither the gate nor the save check sees, and what keeps them off public pages", () => {
+		// Editorial comments (REST threads routes and the editorial_* tools): every string has a maximum in core
+		const editorial = readFileSync(core("api/schemas/editorial-comments.ts"), "utf8");
+		expect(editorial).toContain("export const EDITORIAL_COMMENT_MAX_LENGTH = 10_000;");
+		expect(editorial).toContain("export const EDITORIAL_QUOTE_MAX_LENGTH = 2_000;");
+		expect(editorial).toContain("export const EDITORIAL_CONTEXT_MAX_LENGTH = 64;");
+		// A recovery revision (POST .../revisions) stores field values that no content:beforeSave has seen. It takes a
+		// signed-in session only (no API or OAuth token, so not the AI Editor's), moves neither the draft nor the live
+		// pointer, and restoring it is an ordinary save, which runs content:beforeSave. guard-scan reads revisions too.
+		const revisions = readFileSync(core("astro/routes/api/content/[collection]/[id]/revisions.ts"), "utf8");
+		expect(revisions).toContain('if (locals.tokenScopes !== undefined) {\n\t\treturn apiError("FORBIDDEN", "Saving a recovery revision requires a signed-in session", 403);');
+		const runtime = readFileSync(core("emdash-runtime.ts"), "utf8");
+		expect(runtime).toContain('if (revision.kind === "recovery") {\n\t\t\treturn this.restoreRecoveryRevision(revision, callerUserId, role);');
+		const restore = runtime.slice(runtime.indexOf("private async restoreRecoveryRevision("));
+		expect(restore.slice(0, restore.indexOf("\n\t}\n"))).toContain("return saveContent(this, {");
+		// Co-editing is off (no coEditing in astro.config.mjs). A room saves entries on its own path: before turning it on,
+		// check that a room's save runs content:beforeSave. Joining takes a signed-in session only.
+		expect(readFileSync(core("astro/routes/api/content/[collection]/[id]/room.ts"), "utf8")).toContain('return apiError("FORBIDDEN", "Joining a room requires a signed-in session", 403);');
+		expect(readFileSync(new URL("../../astro.config.mjs", import.meta.url), "utf8")).not.toContain("coEditing");
 	});
 	it("route patterns the gate keys on, and the patterns around them", () => {
 		// The gate matches context.routePattern against these strings, so a rename in emdash must fail here, not pass silently
@@ -221,7 +261,12 @@ describe("core write paths the gate was checked against", () => {
 			"/_emdash/api/content/[collection]/[id]/preview-url", "/_emdash/api/content/[collection]/[id]/publish",
 			"/_emdash/api/content/[collection]/[id]/references/[relation]/children", "/_emdash/api/content/[collection]/[id]/references/[relation]/parents",
 			"/_emdash/api/content/[collection]/[id]/restore", "/_emdash/api/content/[collection]/[id]/revisions",
+			"/_emdash/api/content/[collection]/[id]/revisions/editors", "/_emdash/api/content/[collection]/[id]/room",
 			"/_emdash/api/content/[collection]/[id]/schedule", "/_emdash/api/content/[collection]/[id]/terms/[taxonomy]",
+			"/_emdash/api/content/[collection]/[id]/threads", "/_emdash/api/content/[collection]/[id]/threads/[threadId]",
+			"/_emdash/api/content/[collection]/[id]/threads/[threadId]/comments",
+			"/_emdash/api/content/[collection]/[id]/threads/[threadId]/comments/[commentId]",
+			"/_emdash/api/content/[collection]/[id]/threads/anchors", "/_emdash/api/content/[collection]/[id]/threads/mentionable",
 			"/_emdash/api/content/[collection]/[id]/translations", "/_emdash/api/content/[collection]/[id]/unpublish",
 			"/_emdash/api/content/[collection]/authors", "/_emdash/api/content/[collection]/trash", "/_emdash/api/mcp",
 			"/_emdash/api/menus", "/_emdash/api/menus/[name]", "/_emdash/api/menus/[name]/items", "/_emdash/api/menus/[name]/items/[id]",

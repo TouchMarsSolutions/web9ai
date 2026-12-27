@@ -8,14 +8,15 @@
 // disagree, while the matched pattern is by construction the route that runs. Pure: the middleware passes the method,
 // the pattern and the parsed JSON body (readGatedBody only reads the stream it is given). Anything the gate cannot read
 // (a body that is not JSON, an unknown route or tool) passes through to core, which validates it. A body over
-// MAX_GATED_BODY_BYTES is the exception: core refuses only a declared Content-Length (a chunked body is read with no
-// cap), so on a gated route the gate answers it itself with payloadTooLarge instead of handing it on unread.
+// MAX_GATED_BODY_BYTES is the exception: the gate buffers the body before the route reads it, so it caps its own read
+// at core's limit and answers a larger body itself with payloadTooLarge instead of handing it on unread. (core counts
+// the bytes it reads since emdash 1.8, api/request-body.ts; before, it refused only a declared Content-Length.)
 import { LIMITS, lengthProblem } from "../../web9-blocks/lib/limits.mjs";
 
 /**
- * core's parseBody limit (emdash api/parse.ts MAX_BODY_SIZE). core enforces it only on a declared Content-Length; a
- * chunked body is parsed with no cap. So the gate reads a body up to this size, and on a gated route answers a larger
- * one with payloadTooLarge instead of passing it on unchecked.
+ * core's parseBody limit (emdash api/request-body.ts DEFAULT_REQUEST_BODY_BYTES; no gated route passes another). The
+ * gate reads a body up to this size, and on a gated route answers a larger one with payloadTooLarge instead of passing
+ * it on unchecked.
  */
 export const MAX_GATED_BODY_BYTES = 10 * 1024 * 1024;
 
@@ -130,7 +131,8 @@ const MCP_SDK_MAX_BODY_BYTES = 4 * 1024 * 1024;
 
 /**
  * The gate's 413 for a body over MAX_GATED_BODY_BYTES (a declared Content-Length or a stream that ran past it), in the
- * shape of what the route would have answered: core's apiError for a REST route (api/parse.ts), the MCP SDK's JSON-RPC
+ * shape of what the route would have answered: core's apiError for a REST route (api/request-body.ts
+ * bodyTooLargeResponse), the MCP SDK's JSON-RPC
  * 413 for the MCP endpoint (webStandardStreamableHttp.js, createJsonErrorResponse(413, -32000, ...), with its 4 MiB limit
  * in the message).
  */
@@ -147,8 +149,8 @@ export function payloadTooLarge(routePattern) {
 /**
  * The text of a request body stream (null: no body, read as ""), without a leading byte order mark (which would make
  * JSON.parse throw and the gate fail open), or null as soon as more than MAX_GATED_BODY_BYTES have arrived, without
- * buffering the rest, whether or not a Content-Length was declared. The caller must not pass such a body on: core caps
- * only a declared length, so on a gated route the middleware answers it with payloadTooLarge.
+ * buffering the rest, whether or not a Content-Length was declared. The caller must not pass such a body on unread: on
+ * a gated route the middleware answers it with payloadTooLarge.
  * @param {ReadableStream<Uint8Array> | null} body
  * @returns {Promise<string | null>}
  */
