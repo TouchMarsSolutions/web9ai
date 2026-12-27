@@ -1,5 +1,6 @@
 // The guard's blurhash check against the decoder the site renders with (core's Image.astro, Gallery.astro and
-// EmDashImage.astro call @unpic/placeholder's blurhashToImageCssString, which runs blurhash's decode). The guard does
+// EmDashImage.astro call @unpic/placeholder's blurhashToDataUri since emdash 1.8, and before that its
+// blurhashToImageCssString, which wraps it; both run blurhash's decode). The guard does
 // not decode: it makes the decoder's own structural test. These tests fail when an upgrade changes when the decoder
 // throws. Its own file because vi.mock wraps the decoder for every test in the file.
 import { readdirSync, readFileSync } from "node:fs";
@@ -17,15 +18,16 @@ const HASH = "LEHV6nWB2yk8pyo0adR*.7kCMdnj";
 // 9×9 components (first character "|", 80): the largest and slowest hash to decode, 166 characters
 const HASH_9X9 = `|${"0".repeat(165)}`;
 // The oracle calls the real decoder, not the mock, so the mock records only what the guard calls
-const { blurhashToImageCssString: decode } = await vi.importActual("@unpic/placeholder");
-const decodes = (s) => {
+const { blurhashToImageCssString: decode, blurhashToDataUri } = await vi.importActual("@unpic/placeholder");
+const runs = (fn, s) => {
 	try {
-		decode(s);
+		fn(s);
 		return true;
 	} catch {
 		return false;
 	}
 };
+const decodes = (s) => runs(decode, s);
 const accepted = (s) => guardImageValue({ id: "x", blurhash: s }).length === 0;
 
 describe("the decoder the site renders with", () => {
@@ -36,6 +38,18 @@ describe("the decoder the site renders with", () => {
 		for (const nested of ["emdash/node_modules/@unpic", "emdash/node_modules/blurhash", "@unpic/placeholder/node_modules/blurhash"]) {
 			expect(() => readdirSync(new URL(`../../../node_modules/${nested}`, import.meta.url)), nested).toThrow();
 		}
+	});
+	it("is reached through blurhashToDataUri by core's three image components, and from these fields of a PT image's darkVariant", () => {
+		const core = (p) => readFileSync(new URL(`../../../node_modules/emdash/src/${p}`, import.meta.url), "utf8");
+		for (const file of ["Image.astro", "Gallery.astro", "EmDashImage.astro"]) {
+			const source = core(`components/${file}`);
+			expect(source.match(/blurhashTo\w+/g), file).toEqual(["blurhashToDataUri", "blurhashToDataUri"]);
+		}
+		// What RULES.image lists under darkVariant: a field core starts to read there has to be added to the guard
+		const variant = core("content/converters/image-dark-variant.ts");
+		expect(variant).toContain("const blurhash = nonEmptyString(value.blurhash) ?? nonEmptyString(value.asset.blurhash);");
+		expect(variant).toContain("const dominantColor =\n\t\tnonEmptyString(value.dominantColor) ?? nonEmptyString(value.asset.dominantColor);");
+		expect(core("components/Image.astro")).toContain("const darkVariant = sanitizeImageDarkVariant(node.darkVariant);");
 	});
 });
 
@@ -63,8 +77,10 @@ describe("guard blurhash check", () => {
 		expect(disagree).toEqual([]);
 	});
 	it("accepts real hashes and rejects the ones that throw", () => {
-		for (const s of [HASH, HASH_9X9, "000000", "0!!!!!"]) expect([s, accepted(s), decodes(s)]).toEqual([s, true, true]);
-		for (const s of ["", "x", "00000", "0000000", "!00000", HASH.slice(1)]) expect([s, accepted(s), decodes(s)]).toEqual([s, false, false]);
+		for (const s of [HASH, HASH_9X9, "000000", "0!!!!!"]) expect([s, accepted(s), decodes(s), runs(blurhashToDataUri, s)]).toEqual([s, true, true, true]);
+		for (const s of ["", "x", "00000", "0000000", "!00000", HASH.slice(1)]) {
+			expect([s, accepted(s), decodes(s), runs(blurhashToDataUri, s)]).toEqual([s, false, false, false]);
+		}
 		for (const v of [5, ["000000"], { toString: () => "000000" }]) expect(accepted(v)).toBe(false);
 	});
 	it("never runs the decoder: not for PT images and galleries, image fields or block images", () => {
