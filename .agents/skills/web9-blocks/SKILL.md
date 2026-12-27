@@ -23,7 +23,7 @@ Endpoint: `<site>/_emdash/api/mcp` with `Authorization: Bearer <token>`. In this
 - Pass a `slug` (at most 100 characters) when the title is long. Without one, core builds the slug from the first 80 letters of the title, and in a script that spends several characters per letter (Thai, Devanagari, Tamil, rare CJK) that slug passes 100, so the entry saves but its publish is rejected.
 - Updating: `content_get` (slug as `id`) → `content_update` with the item's ULID `id` from that answer, `_rev` and only the changed `data` fields (this writes a draft; `status` still reads "published") → `content_get` again for the new `_rev` → `content_publish`.
 - Changing a `slug`: `content_update` stages it in the draft. The URL moves at `content_publish`; until then `content_get` shows the live slug.
-- Editing an existing body: `content_get` with `"markdown": true` returns `body` as Markdown plus `ec:block` lines; edit that and send the whole `body` back.
+- Editing an existing body: `content_get` without `markdown` returns `body` as a Portable Text array. Change the nodes you mean to change, keep every other node and every `_key` as it is, and send the whole array back: unchanged nodes are stored exactly as they were. `"markdown": true` (Markdown plus `ec:block` lines) is for reading. Sent back, it is not the same body: ordered lists that continue across a code block or an image lose their numbering, and a nested list item that follows a code block or an image loses its level or becomes a code block. A Markdown string is fine for a new body or to replace one outright.
 - Translations share the slug with the en doc. `content_get` by slug returns the en doc; with `"locale": "zh-CN"` it returns the translation. A write addressed by a slug that exists in both locales (`content_update`, `content_publish`, `content_delete`, ...) is refused with `AMBIGUOUS_LOCALE`, for the en doc as much as for the translation: use the item's ULID `id` (from `content_get`) in every write, or pass `locale`.
 - Locking: an update or publish fails with `ENTRY_LOCKED` while someone has the doc open in the admin. Tell the user who holds it; use `overrideLock` only if they ask.
 - Undo: `revision_list` {collection, id} returns each revision's `data`; send the earlier `body` back with `content_update` (the save check runs on it) → `content_get` for the new `_rev` → `content_publish`. Publish and schedule re-run the save check too: a rejection reads `Publish rejected (spec §10): …` with the same problem list (cut to 500 code points), under the code `PUBLISH_REJECTED` or `SCHEDULE_REJECTED`. But `content_restore` from the trash does not re-run it, so prefer `content_update` over `revision_restore` and `content_restore`.
@@ -31,9 +31,16 @@ Endpoint: `<site>/_emdash/api/mcp` with `Authorization: Bearer <token>`. In this
 
 ## Body = Markdown + block lines
 
-`body` may be a Markdown string. Headings, paragraphs, bold/italic, links, lists and code fences convert automatically. Markdown **tables and `:::` admonitions do not**: use blocks.
+`body` may be a Markdown string. Headings, paragraphs, bold/italic, links, lists, code fences and GFM tables convert automatically (a table becomes a `table` block, within the limits listed below). **`:::` admonitions do not**: use blocks.
 
-Converter limits: use `**bold**` and `_italic_` (`*italic*` stays literal). `_…_` matches across words, so put identifiers like `default_tab` in backticks. Every non-blank line is its own paragraph (no soft wraps); a list item is one line, nested by 2-space indent. Diagrams: use the `mermaid` block (a top-level ```` ```mermaid ```` fence in `body` becomes a plain code block).
+Converter rules (core parses the string as GFM since emdash 1.8; before, each line was its own paragraph):
+
+- Put a blank line between paragraphs. Consecutive text lines join into one paragraph, and a second line under a list item joins that item. Two trailing spaces or a trailing `\` make a line break inside a paragraph.
+- A line of `---` directly under a text line turns that line into a heading. Put a blank line above it (it then stays a literal `---` paragraph; there is no rule block).
+- `**bold**`, `_italic_` and `*italic*` all work. An underscore inside a word is literal (`default_tab`); `\*` writes a literal star.
+- Nest a bullet under its parent by 2 spaces and a numbered item by 3 (the width of `1. `). A numbered item indented 2 spaces is not nested.
+- A code fence or an image at column 0 ends the list around it: the items after it start again at level 1 whatever their indent, and a line indented 4 or more spaces that does not continue a list becomes a code block. To keep the items after a fence nested, indent the fence to the text column of the item it belongs to (4 spaces under a second-level bullet).
+- Diagrams: use the `mermaid` block (a top-level ```` ```mermaid ```` fence in `body` becomes a plain code block).
 
 Insert a block with its own line, JSON on one line:
 
