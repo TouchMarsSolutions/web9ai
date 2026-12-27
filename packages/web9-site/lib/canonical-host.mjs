@@ -1,8 +1,11 @@
-// The Worker answers on two Custom Domains (plan 3 Task 4). https://www.web9.ai is canonical (astro.config `site`):
-// a request on the apex or over plain http is sent there, keeping the path and query. Any other host (workers.dev,
-// local wrangler dev) passes through untouched.
-export const CANONICAL_ORIGIN = "https://www.web9.ai";
-const PRODUCTION_HOSTS = new Set(["web9.ai", "www.web9.ai"]);
+// The Worker answers on three Custom Domains. https://web9.tijiai.com is canonical (astro.config `site`) since
+// 2026-12-25: the web9.ai domain is being retired, and until it is released a request on web9.ai or www.web9.ai is
+// sent to the canonical origin, keeping the path and query. So is plain http on any of the three. Any other host
+// (workers.dev, local wrangler dev) passes through untouched.
+export const CANONICAL_ORIGIN = "https://web9.tijiai.com";
+/** The domain the site left. Its hosts only redirect; site-notice.mjs names it in the notice on every page. */
+export const RETIRED_DOMAIN = "web9.ai";
+const PRODUCTION_HOSTS = new Set(["web9.tijiai.com", RETIRED_DOMAIN, `www.${RETIRED_DOMAIN}`]);
 
 /** The redirect target for a request on a production host that is not the canonical origin, else null. */
 export function canonicalRedirect(requestUrl) {

@@ -6,11 +6,16 @@
 	"compatibility_flags": ["nodejs_compat"],
 	"observability": { "enabled": true },
 	// Custom Domains (not routes): Cloudflare creates the DNS record and the certificate for each, so no origin record
-	// is needed once the GitHub Pages records are gone. www.web9.ai is canonical; src/worker.ts sends the apex there
-	// with a 301 (308 for methods other than GET and HEAD). A non-interactive `wrangler deploy` (an agent shell, Workers
-	// Builds) publishes these with override_existing_dns_record, so never add an A, AAAA or CNAME record on either host
-	// (plan 3 Task 4).
+	// is needed. web9.tijiai.com is canonical since 2026-12-25; the web9.ai domain is being retired, and src/worker.ts
+	// sends its two hosts to the canonical origin with a 301 (308 for methods other than GET and HEAD). A deploy
+	// replaces the Worker's Custom Domains with this list, so a host bound by hand and missing here is dropped. A
+	// non-interactive `wrangler deploy` (an agent shell, Workers Builds) publishes these with
+	// override_existing_dns_record, so never add an A, AAAA or CNAME record on any of the three hosts (plan 3 Task 4).
+	// The tijiai.com zone holds other hosts and records this repo does not own: bind only `web9` there. Before the
+	// web9.ai zone leaves the account, remove its two entries here first: a deploy is expected to fail on a host whose
+	// zone is gone (not verified).
 	"routes": [
+		{ "pattern": "web9.tijiai.com", "custom_domain": true },
 		{ "pattern": "www.web9.ai", "custom_domain": true },
 		{ "pattern": "web9.ai", "custom_domain": true },
 	],

@@ -60,7 +60,7 @@ export function homePayload(locale) {
 	};
 }
 
-const SITE = "https://www.web9.ai";
+const SITE = "https://web9.tijiai.com";
 /** The hreflang alternates of the home pages (page:metadata in packages/web9-blocks); core would emit /pages/home. */
 const ALTERNATES = [
 	`<link rel="alternate" href="${SITE}/" hreflang="en">`,

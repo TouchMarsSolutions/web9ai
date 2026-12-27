@@ -45,7 +45,7 @@ This repo ships `.mcp.json` and `.cursor/mcp.json` so Claude Code and Cursor aut
 
 ## This Site
 
-www.web9.ai: an AI/Dev knowledge base (`docs`, en and zh-CN), a blog (`posts`) and pages, migrating from the Docusaurus site in `legacy/`. The design is `docs/superpowers/specs/2026-10-15-emdash-migration-design.md`; `CLAUDE.md` has the repo rules. The blog pages, home page and the sections below on visual character and customisation still come from the EmDash blog template, which Plan 2 replaces.
+web9.tijiai.com (www.web9.ai until 2026-12-25; that domain is being retired and only redirects here, see `CLAUDE.md` § Domain): an AI/Dev knowledge base (`docs`, en and zh-CN), a blog (`posts`) and pages, migrating from the Docusaurus site in `legacy/`. The design is `docs/superpowers/specs/2026-10-15-emdash-migration-design.md`; `CLAUDE.md` has the repo rules. The blog pages, home page and the sections below on visual character and customisation still come from the EmDash blog template, which Plan 2 replaces.
 
 ## Pages
 

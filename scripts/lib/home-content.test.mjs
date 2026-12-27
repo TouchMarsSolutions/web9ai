@@ -43,7 +43,7 @@ describe("homePageChecks", () => {
 	it("expects exactly the three home alternates and none at /pages/home", () => {
 		for (const check of homePageChecks()) {
 			expect(check.present).toEqual(
-				expect.arrayContaining([link("https://www.web9.ai/", "en"), link("https://www.web9.ai/zh-CN/", "zh-CN"), link("https://www.web9.ai/", "x-default")]),
+				expect.arrayContaining([link("https://web9.tijiai.com/", "en"), link("https://web9.tijiai.com/zh-CN/", "zh-CN"), link("https://web9.tijiai.com/", "x-default")]),
 			);
 			expect(check.absent).toEqual(expect.arrayContaining(["/pages/home", "data-emdash-missing-block"]));
 		}
