@@ -37,6 +37,14 @@ describe("renderMarkdown sanitizer", () => {
 			'<aside class="callout callout--tip"><p class="callout__title">Title</p><p>body <strong>bold</strong></p>\n</aside>',
 		);
 	});
+	it("reads the tone of an admonition up to the end of the word, and opens none on a line that no line break ends", () => {
+		expect(renderMarkdown(":::tip\tTitle\nbody\n:::")).toBe('<aside class="callout callout--tip"><p class="callout__title">Title</p><p>body</p>\n</aside>');
+		// what follows the word without a space is the title
+		expect(renderMarkdown(":::tip: Title\nbody\n:::")).toBe(renderMarkdown(":::tip : Title\nbody\n:::"));
+		expect(renderMarkdown(":::tip")).toBe("<p>:::tip</p>\n");
+		expect(renderMarkdown(":::tip Title")).toBe("<p>:::tip Title</p>\n");
+		expect(renderMarkdown(":::tipTitle")).toBe("<p>:::tipTitle</p>\n");
+	});
 	describe("admonitions open only at the start of a block, in time linear in the field", () => {
 		const elapsed = (src) => {
 			const t0 = performance.now();

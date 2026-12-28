@@ -19,7 +19,8 @@ const escapeHtml = (s) =>
 // (25000 ":" took 3.6 s). The search for the closing line stops at the next opener line, which leaves this one
 // unclosed: the searches then cover disjoint stretches of the field instead of each running to its end
 // (":::note\n\n" repeated to 25000 characters took 0.6 s). A nested opener never rendered as an admonition anyway.
-const OPENER = /:::(\w+)[ \t]*([^\n]*)\n/y;
+// The tone ends where the word does ((?!\w)), so the regex reads an opener line that no line break ends once.
+const OPENER = /:::(\w+)(?!\w)[ \t]*([^\n]*)\n/y;
 const CLOSER_OR_OPENER = /^:::(?:[ \t]*(?:\n|$)|(\w))/gm;
 
 const admonition = {
