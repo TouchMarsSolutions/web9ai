@@ -62,6 +62,19 @@ describe("schemaDrift", () => {
 			'schema drift: pages.layout feature_grid v2 has text path "features[].icon.alt" missing from BLOCK_TEXT_FIELDS',
 		]);
 	});
+	it("reports what the Markdown write budget does not measure: search_text as portableText, a block type's portableText field", () => {
+		const pages = live(seed.collections.find((c) => c.slug === "pages"));
+		pages.fields = pages.fields.map((f) => (f.slug === "search_text" ? { ...f, type: "portableText" } : f));
+		const layout = pages.fields.find((f) => f.slug === "layout");
+		const hero = layout.blockTypes.find((t) => t.slug === "hero");
+		const fields = [...hero.versions.at(-1).fields, { slug: "intro", type: "portableText" }, { slug: "rows", type: "repeater", validation: { subFields: [{ slug: "note", type: "portableText" }] } }];
+		layout.blockTypes = [...layout.blockTypes.filter((t) => t !== hero), { ...hero, versions: [...hero.versions, { version: 9, fields }] }];
+		expect(schemaDrift(pages)).toEqual([
+			"schema drift: pages.search_text is a portableText field missing from PT_FIELDS",
+			"schema drift: pages.search_text is a portableText field that the Markdown write budget leaves out (NOT_CONVERTED)",
+			'schema drift: pages.layout hero v9 has portableText field "intro", whose Markdown the write budget does not measure',
+		]);
+	});
 	it("reads a collection without fields, and a field without a slug, as no drift", () => {
 		for (const c of [{}, { slug: "x" }, { slug: "x", fields: "y" }, { slug: "x", fields: [null, 5, { type: "blocks" }, { type: "portableText" }] }]) expect(schemaDrift(c)).toEqual([]);
 	});

@@ -11,7 +11,10 @@
 // MAX_GATED_BODY_BYTES is the exception: the gate buffers the body before the route reads it, so it caps its own read
 // at core's limit and answers a larger body itself with payloadTooLarge instead of handing it on unread. (core counts
 // the bytes it reads since emdash 1.8, api/request-body.ts; before, it refused only a declared Content-Length.)
-import { LIMITS, lengthProblem } from "../../web9-blocks/lib/limits.mjs";
+// On the MCP endpoint the gate also holds the Markdown that content_create and content_update hand to core's
+// Markdown converter to a budget per request (markdown-budget.mjs).
+import { LIMITS, clampText, lengthProblem } from "../../web9-blocks/lib/limits.mjs";
+import { convertedStrings, markdownBudgetProblems } from "./markdown-budget.mjs";
 
 /**
  * core's parseBody limit (emdash api/request-body.ts DEFAULT_REQUEST_BODY_BYTES; no gated route passes another). The
@@ -98,6 +101,20 @@ function messageProblems(message) {
 	return typeof name === "string" ? toolProblems(name, args).map((p) => `${name} ${p}`) : [];
 }
 
+/** The MCP tools whose `data` core converts from Markdown (emdash mcp/server.ts convertWriteData). */
+const CONVERTING_TOOLS = new Set(["content_create", "content_update"]);
+const MAX_KEY_SHOWN = 40;
+
+/** The strings the tools/call messages of one request hand to core's Markdown converter, as [name, string] pairs. */
+function markdownFields(messages) {
+	return messages.flatMap((message) => {
+		if (!isRecord(message) || message.method !== "tools/call" || !isRecord(message.params)) return [];
+		const { name, arguments: args } = message.params;
+		if (!CONVERTING_TOOLS.has(name) || !isRecord(args)) return [];
+		return convertedStrings(args.data).map(([key, text]) => [`${name} data.${clampText(key, MAX_KEY_SHOWN)}`, text]);
+	});
+}
+
 const rejected = (problems) =>
 	`Write rejected (spec §10): ${problems.slice(0, MAX_SHOWN).join("; ")}${problems.length > MAX_SHOWN ? "; …" : ""}`;
 
@@ -109,13 +126,15 @@ export function gatedRequest(method, routePattern) {
 /**
  * The gate's answer to a request whose body parsed as `body`: null lets it through; otherwise `{ status, body }` to
  * send as JSON in the route's place. REST: 400 in core's error shape. MCP: a JSON-RPC error (-32602, invalid params),
- * with HTTP 200 and the request's id for one message, HTTP 400 and id null for a batch.
+ * with HTTP 200 and the request's id for one message, HTTP 400 and id null for a batch. The Markdown budget is of the
+ * whole request: the messages of a batch share it, since core converts them all in the one request.
  */
 export function writeGateResponse(method, routePattern, body) {
 	if (!gatedRequest(method, routePattern)) return null;
 	if (routePattern === MCP) {
 		const batch = Array.isArray(body);
-		const problems = (batch ? body : [body]).flatMap(messageProblems);
+		const messages = batch ? body : [body];
+		const problems = [...messages.flatMap(messageProblems), ...markdownBudgetProblems(markdownFields(messages))];
 		if (!problems.length) return null;
 		const id = !batch && (typeof body.id === "string" || typeof body.id === "number") ? body.id : null;
 		return { status: batch ? 400 : 200, body: { jsonrpc: "2.0", id, error: { code: -32602, message: rejected(problems) } } };
