@@ -1,8 +1,9 @@
 // Delimiter density of Markdown fields (spec 2026-10-17 §3.6, markdown-density.mjs): marked is super-linear in some
 // delimiters, so each Markdown field within its length cap holds at most FIELD_CAPS of each class, at most DEST_PARENS[0]
-// "(" in link destinations, LINE_BUDGET[0] line breaks × characters, LINE_MARKERS markers on one line, LINK_TAIL steps at
-// the end of a bare link and LINK_STARTS link starts in one run, and a value at most VALUE_CAPS, DEST_PARENS[1] and
-// LINE_BUDGET[1].
+// "(" in link destinations, LINE_BUDGET[0] line breaks × characters, LINE_MARKERS markers on one line and PIECE_MARKERS
+// in one piece, LINK_TAIL steps at the end of a bare link and LINK_STARTS link starts in one run, SPACE_RUN whitespace
+// characters in a row and OTHER_SPACE_RUN that are not spaces, tabs or line breaks, and a value at most VALUE_CAPS,
+// DEST_PARENS[1] and LINE_BUDGET[1].
 // The render tests take the worst fuzzed pattern of each class at its cap and allow 4× the 50 ms target, so a slow
 // machine does not flake them; the measured times are in the spec.
 import { createRequire } from "node:module";
@@ -10,7 +11,19 @@ import { Lexer } from "marked";
 import { describe, expect, it } from "vitest";
 import { LIMITS } from "./limits.mjs";
 import { renderInlineMarkdown, renderMarkdown } from "./markdown.mjs";
-import { DEST_PARENS, FIELD_CAPS, LINE_BUDGET, LINE_MARKERS, LINK_STARTS, LINK_TAIL, VALUE_CAPS, markdownDensity } from "./markdown-density.mjs";
+import {
+	DEST_PARENS,
+	FIELD_CAPS,
+	LINE_BUDGET,
+	LINE_MARKERS,
+	LINK_STARTS,
+	LINK_TAIL,
+	OTHER_SPACE_RUN,
+	PIECE_MARKERS,
+	SPACE_RUN,
+	VALUE_CAPS,
+	markdownDensity,
+} from "./markdown-density.mjs";
 import { guardPortableText } from "./pt-guard.mjs";
 
 const require = createRequire(import.meta.url);
@@ -22,6 +35,9 @@ const callout = (body) => ({ _type: "callout", _key: "c", body });
 const linkWithTail = (tail, len = LIMITS.markdown) => `http://a.b/${"a".repeat(len - 11 - tail.length)}${tail}`;
 // What marked's url tokenizer drops from the end of a bare link one per pass
 const TAIL_CHARS = [..."?!.,:;*_'\"~)"];
+// Whitespace that is not a space, a tab or a line break
+const NBSP = "\u00a0";
+const OTHER_SPACE = [NBSP, "\u3000", "\f", "\v", "\u2028", "\u2029", "\ufeff", "\u2003"];
 
 describe("caps", () => {
 	it("were measured on marked 16.4.2: an upgrade has to be fuzzed again before this pin moves (spec 2026-10-17 §3.6)", () => {
@@ -34,6 +50,10 @@ describe("caps", () => {
 		expect([LINE_BUDGET, DEST_PARENS, LINE_MARKERS]).toEqual([[2 * 272 * 6196, 2 * 3135629], [40, 200], 8]);
 		// stored at most 2 of each
 		expect([LINK_TAIL, LINK_STARTS]).toEqual([16, 16]);
+		// stored at most 12 in one piece of a field
+		expect(PIECE_MARKERS).toBe(128);
+		// stored at most 26 whitespace characters in a row, and no whitespace that is not a space, a tab or a line break
+		expect([SPACE_RUN, OTHER_SPACE_RUN]).toEqual([64, 4]);
 	});
 });
 
@@ -56,6 +76,107 @@ describe("markdownDensity", () => {
 		expect(markdownDensity(">>>\t-\n  1)").lineMarkers).toBe(4);
 		expect(markdownDensity("-a *b +c 1.a 1234567890. a").lineMarkers).toBe(0);
 		expect(markdownDensity("a > b - c\n\r- - x").lineMarkers).toBe(2);
+	});
+	it("reads the markers after an HTML block that ends in the middle of a line, and after a task checkbox", () => {
+		// a processing instruction, a declaration and a CDATA section end at their ">": the rest of the line is a new block
+		expect(markdownDensity("<?a?>> > - b")).toMatchObject({ lineMarkers: 3, markerLine: 1 });
+		expect(markdownDensity("<!A>>>> b").lineMarkers).toBe(3);
+		expect(markdownDensity("<![CDATA[a]]>- - b").lineMarkers).toBe(2);
+		// the block may have begun on a line above, and the ">" that ends a declaration may stand at the start of a line
+		expect(markdownDensity("<?a\nb ?>> > c")).toMatchObject({ lineMarkers: 2, markerLine: 2 });
+		expect(markdownDensity("<!a\n> - b\nc >> - d")).toMatchObject({ lineMarkers: 2, markerLine: 2, pieceMarkers: 2 });
+		// a task checkbox after a list marker is read over: marked takes it off the item, then lexes the item's blocks
+		expect(markdownDensity("- [ ] > > b\n1. [x] - [X] - c")).toMatchObject({ lineMarkers: 3, markerLine: 1 });
+		expect(markdownDensity("- [y] > b\n> [ ] > c\n[ ] > d\n- [ ] [ ] > e").lineMarkers).toBe(1);
+		// a comment takes the rest of its line; a ">" that ends none of the three starts nothing
+		expect(markdownDensity("<!-- a -->> > b").lineMarkers).toBe(0);
+		expect(markdownDensity("a <b>> - c</b> -> - d").lineMarkers).toBe(0);
+		expect(markdownDensity("a>> - b <?c").lineMarkers).toBe(0);
+		// each block ends once: the code samples that follow one are not read as markers
+		expect(markdownDensity("<!DOCTYPE html>\nMap<K, List<V>> m; a >> - b\n<?php\ncat a >> - b; x -> - y\n<![CDATA[ ]] > - c").lineMarkers).toBe(0);
+		// "<?>" does not end itself, but ends a "<?" before it
+		expect(markdownDensity("<?>- a").lineMarkers).toBe(0);
+		expect(markdownDensity("<? <?>- a\nb ?>- - c")).toMatchObject({ lineMarkers: 2, markerLine: 2, pieceMarkers: 3 });
+		// "- - -" alone on a line is a thematic break
+		expect(markdownDensity("- - -\n* * * *\n- - - a")).toMatchObject({ lineMarkers: 3, markerLine: 3, pieceMarkers: 3 });
+	});
+	it("adds up the markers of the lines of a piece, which ends at an empty line before an unindented line", () => {
+		expect(markdownDensity("- a\n- b\n> c")).toMatchObject({ pieceMarkers: 3, pieceLine: 1 });
+		// an empty line alone ends no piece: the indented line after it can belong to the item above
+		expect(markdownDensity("a\n\n- a\n- b\n\n  - c\n \n\t> d\n\ne\n> f")).toMatchObject({ pieceMarkers: 4, pieceLine: 3 });
+		// the first of two pieces that hold the most; markers after an HTML block end and a task checkbox count
+		expect(markdownDensity("x\r\n\r\n<?a?>- - b\r- [ ] > c\n\n> > d\n- e\n1. f\n")).toMatchObject({ pieceMarkers: 4, pieceLine: 3 });
+		expect(markdownDensity("a\n\nb")).toMatchObject({ pieceMarkers: 0, pieceLine: 0 });
+		// a line of other whitespace is a blank line to marked's list loop, which goes on with the item: it begins no piece
+		for (const blank of ["\u00a0", "\f", "\v", "\u3000", "\u2028", "\ufeff", "\u00a0\u3000"]) {
+			expect(markdownDensity(`- a\n\n${blank}\n  - b\n\n${blank}\n    - c`), JSON.stringify(blank)).toMatchObject({ pieceMarkers: 3, pieceLine: 1 });
+		}
+		// the rule reads one character: a line of text that begins with one begins no piece either, which only counts more
+		expect(markdownDensity("- a\n\n\u00a0b\n  - c")).toMatchObject({ pieceMarkers: 2, pieceLine: 1 });
+		expect(markdownDensity("- a\n\nb\u00a0\n  - c")).toMatchObject({ pieceMarkers: 1 });
+	});
+	it("marked nests no deeper than the markers of one piece, added up", { timeout: 60000 }, () => {
+		// What the two caps on markers rest on, held against marked's token tree: its list and quote containers never
+		// nest deeper than the most markers the rule reads off the lines of one piece. Every two of these line shapes in
+		// a row and in turn, around an empty line and each shape that may follow one, and long documents of a few.
+		const SHAPES = [
+			"a", "- a", "-", "> a", ">", "10. a", "1. a", "2.", "- > a", "> - a", "> 10. a", "> >", "  a", "  - a", "  > a", "    a", "    - a", "\t- a",
+			"---", "```", "# a", "<div>", "| a | b |", "<?a?>- a", "<!A>> a", "<?a", "?>- a", "]]>> > a", "<![CDATA[a", "<!-- a -->- a", "<!a", "a> - a", "a >> a",
+			"> > > a", "- 1. + > a", "- [ ] > - a", "1. [x] - > a", "> - [ ] > a", "- [] > a", "<?>- a", "<? <?>- a", "<!A>- - - - a", "   > a", "     > a", " ", "a <?", "a ?>- - a",
+			// whitespace that is not a space or a tab, before, between and after markers and in the middle of a line
+			"\u00a0- a", "\f> a", "- \u00a0", "-\u00a0a", ">\u00a0> a", "- \u2028- a", "a\u2028- a", "a\u2029> a", "> \u3000- a", "  \u00a0- a", "\ufeff- > a", "1.\u3000a", "- a\u2028  - b",
+		];
+		// (the last few: lines of whitespace that is not a space or a tab, which marked's list loop takes for blank lines)
+		const AFTER_EMPTY = ["a", "- a", "> a", "  - a", "  > a", "\t> a", "    a", " ", "<!a", "<?>", "<![CDATA[a", "\u00a0", "\f", "\v", "\u3000", "\u2028", "\ufeff", "\u00a0 \u00a0"];
+		const depth = (tokens, d = 0) =>
+			(tokens ?? []).reduce((most, t) => {
+				if (t.type === "blockquote") return Math.max(most, depth(t.tokens, d + 1));
+				if (t.type === "list") return Math.max(most, ...t.items.map((item) => depth(item.tokens, d + 1)));
+				return most;
+			}, d);
+		let seed = 61;
+		const random = (n) => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) % n;
+		const found = [];
+		const check = (lines) => {
+			const text = lines.join("\n");
+			if (found.length < 3 && depth(Lexer.lex(text)) > markdownDensity(text).pieceMarkers) found.push(text);
+		};
+		for (const a of SHAPES) for (const b of SHAPES) {
+			check([a, b]);
+			check(["- a", a, b, a, b, a, b, a, b]);
+			for (const c of AFTER_EMPTY) {
+				check([a, "", c, b]);
+				check(["- a", a, "", c, b, "", c, b]);
+			}
+		}
+		for (let i = 0; i < 8000; i++) {
+			const palette = Array.from({ length: 2 + random(4) }, () => SHAPES[random(SHAPES.length)]);
+			check(Array.from({ length: 12 + random(40) }, () => (random(8) === 0 ? "" : palette[random(palette.length)])));
+		}
+		expect(found).toEqual([]);
+		// what the three places are for: read at the line start only, each of these lines would hold one marker or none
+		for (const line of ["<!A>>>> a", "- [ ] > > a", "<?x?>- - - a"]) {
+			expect(depth(Lexer.lex(line)), line).toBe(3);
+			expect(markdownDensity(line)).toMatchObject({ lineMarkers: 3, pieceMarkers: 3 });
+		}
+	});
+	it("reads the whitespace: the longest run of any kind, the longest that is not spaces, tabs or line breaks, and such whitespace after a link opener", () => {
+		expect(markdownDensity("a b\nc\td")).toMatchObject({ spaceRun: 0, spaceLine: 0, spaceSquares: 0, otherSpaceRun: 0, otherSpaceLine: 0, openerSpaceLine: 0 });
+		// a run crosses kinds and line breaks, \r\n is one line break, and the squares of all runs add up
+		expect(markdownDensity(`a  b\r\n\r\n \t${NBSP}c`)).toMatchObject({ spaceRun: 5, spaceLine: 1, spaceSquares: 4 + 25, otherSpaceRun: 1, otherSpaceLine: 3, openerSpaceLine: 0 });
+		// the first of the longest runs, by the line it begins on
+		expect(markdownDensity(`a\nb   c   d\ne${NBSP}${NBSP}f g${NBSP}${NBSP}`)).toMatchObject({ spaceRun: 3, spaceLine: 2, otherSpaceRun: 2, otherSpaceLine: 3 });
+		for (const c of OTHER_SPACE) {
+			const code = c.codePointAt(0).toString(16);
+			expect(markdownDensity(`a\nb${c}${c}c`), code).toMatchObject({ spaceRun: 2, spaceLine: 2, otherSpaceRun: 2, otherSpaceLine: 2, openerSpaceLine: 0 });
+			// after "](": directly, or behind spaces, tabs and line breaks
+			expect(markdownDensity(`a\n[b](${c}d)`).openerSpaceLine, code).toBe(2);
+			expect(markdownDensity(`a\n\n![b]( \n\t${c}`).openerSpaceLine, code).toBe(3);
+			// not once the destination has begun, and not before the opener
+			expect(markdownDensity(`${c}[b](d${c}e${c}) [f]( g${c})`).openerSpaceLine, code).toBe(0);
+		}
+		// a zero-width space is not whitespace, to marked's regexes or to these
+		expect(markdownDensity("a\u200b\u200b\u200bb [c](\u200bd)")).toMatchObject({ spaceRun: 0, otherSpaceRun: 0, openerSpaceLine: 0 });
 	});
 	it("names the first line that holds the most markers, counting \r\n and a lone \r as one line break", () => {
 		expect(markdownDensity("a\r\n> > b\r- - - c\n> > > d")).toMatchObject({ lineMarkers: 3, markerLine: 3 });
@@ -112,6 +233,49 @@ describe("per field", () => {
 		expect(guardPortableText([callout(`a\n\t${">".repeat(LINE_MARKERS + 1)} a\n${"> ".repeat(LINE_MARKERS + 1)}a`)])).toEqual([
 			`#0 callout body: at most ${LINE_MARKERS} list or quote markers at the start of a line (got ${LINE_MARKERS + 1} on line 2)`,
 		]);
+		// the markers of one piece, added up
+		const list = (n) => `a\n\n${"- a\n".repeat(n)}`;
+		expect(guardPortableText([callout(`${list(PIECE_MARKERS)}\nb\n${"> a\n".repeat(PIECE_MARKERS)}`)])).toEqual([]);
+		expect(guardPortableText([callout(`${list(PIECE_MARKERS)}\n  - a`)])).toEqual([
+			`#0 callout body: at most ${PIECE_MARKERS} list or quote markers in one run of lines (got ${PIECE_MARKERS + 1} in the run from line 3); a run ends at an empty line before an unindented line`,
+		]);
+		// the sum does not know a code fence: its lines count, so a long list in one needs an empty line and an unindented line
+		const fenced = (lines) => `\`\`\`yaml\nitems:\n${lines}\`\`\``;
+		expect(guardPortableText([callout(fenced("  - a: 1\n".repeat(PIECE_MARKERS)))])).toEqual([]);
+		expect(guardPortableText([callout(fenced("  - a: 1\n".repeat(PIECE_MARKERS + 1)))])).toEqual([
+			`#0 callout body: at most ${PIECE_MARKERS} list or quote markers in one run of lines (got ${PIECE_MARKERS + 1} in the run from line 1); a run ends at an empty line before an unindented line`,
+		]);
+		expect(guardPortableText([callout(fenced(`${"  - a: 1\n".repeat(PIECE_MARKERS)}\nmore:\n${"  - a: 1\n".repeat(PIECE_MARKERS)}`))])).toEqual([]);
+		// markers after an HTML block that ends in the middle of a line, or after a task checkbox, nest too
+		expect(guardPortableText([callout(`<?a?>${">".repeat(LINE_MARKERS)} a`)])).toEqual([]);
+		for (const line of [`<?a?>${">".repeat(LINE_MARKERS + 1)} a`, `- [ ] ${"> ".repeat(LINE_MARKERS)}a`]) {
+			expect(guardPortableText([callout(`a\n${line}`)]), line).toEqual([
+				`#0 callout body: at most ${LINE_MARKERS} list or quote markers at the start of a line (got ${LINE_MARKERS + 1} on line 2)`,
+			]);
+		}
+	});
+	it("caps whitespace in a row, and whitespace that is not a space, a tab or a line break", () => {
+		// any kind, line breaks included: an empty line and the indentation after it are one run
+		expect(guardPortableText([callout(`a${" ".repeat(SPACE_RUN)}b\n\n${"\t".repeat(SPACE_RUN - 2)}c`)])).toEqual([]);
+		expect(guardPortableText([callout(`a\nb\n\n${" ".repeat(SPACE_RUN - 1)}c`)])).toEqual([
+			`#0 callout body: at most ${SPACE_RUN} whitespace characters in a row, line breaks included (got ${SPACE_RUN + 1} from line 2)`,
+		]);
+		// the other kind: a few in a row are fine anywhere but in the whitespace after a link opener
+		expect(guardPortableText([callout(`10${NBSP}km, a${NBSP.repeat(OTHER_SPACE_RUN)}b\n\n\u3000\u3000Indented, [c](d${NBSP}e) and [f]( g${NBSP})`)])).toEqual([]);
+		expect(guardPortableText([callout(`a\nb${NBSP.repeat(OTHER_SPACE_RUN)}\u3000c`)])).toEqual([
+			`#0 callout body: at most ${OTHER_SPACE_RUN} whitespace characters in a row that are not spaces, tabs or line breaks, such as no-break spaces (got ${OTHER_SPACE_RUN + 1} on line 2)`,
+		]);
+		for (const c of OTHER_SPACE) {
+			for (const after of [c, ` ${c}`, `\n\t${c} `]) {
+				expect(guardPortableText([callout(`a\n\nsee [b](${after}c)`)]), JSON.stringify(after)).toEqual([
+					`#0 callout body: only spaces, tabs and line breaks may follow "](" (line 3 has other whitespace there, such as a no-break space)`,
+				]);
+			}
+		}
+		// an inline field is held to the same rules
+		const grid = (tagline) => [{ _type: "tool_grid", _key: "g", tools: [{ name: "n", tagline }] }];
+		expect(guardPortableText(grid(`a [b](${NBSP}c)`))).toEqual([expect.stringContaining('only spaces, tabs and line breaks may follow "]("')]);
+		expect(guardPortableText(grid(`a${NBSP.repeat(OTHER_SPACE_RUN + 1)}b`))).toEqual([expect.stringContaining(`at most ${OTHER_SPACE_RUN} whitespace characters in a row that are not spaces`)]);
 	});
 	it("caps line breaks × field characters: fewer line breaks in a longer field", () => {
 		const lines = (len, n) => `${"a\n".repeat(n)}${"a".repeat(len - 2 * n)}`;
@@ -300,6 +464,9 @@ describe("the worst fuzzed pattern of each class renders within budget at its ca
 		["a bare link inside emphasis, closed before more punctuation", `*${linkWithTail(")".repeat(16), LIMITS.markdown - 4)}*&x`, `*http://a.b/${")".repeat(24000)}*&x`],
 		["link starts in one run, each cut at (", dense("www.a(", 16), "www.a(".repeat(4166)],
 		["ordered markers on one line", `${"1. ".repeat(8)}a`, `${"1. ".repeat(2000)}a`],
+		["markers in one piece", "- a\n".repeat(PIECE_MARKERS), "- a\n".repeat(PIECE_MARKERS + 1)],
+		["whitespace after link openers", `[a](${"\t".repeat(SPACE_RUN)}a `.repeat(20), `[a](${"\t".repeat(SPACE_RUN + 1)}a `],
+		["other whitespace in link destinations", dense(`![a](a${NBSP.repeat(OTHER_SPACE_RUN)}`, 9), dense(`![a](a${NBSP.repeat(OTHER_SPACE_RUN + 1)}`, 1)],
 	];
 	for (const [what, ok, over] of CASES) {
 		it(what, () => {

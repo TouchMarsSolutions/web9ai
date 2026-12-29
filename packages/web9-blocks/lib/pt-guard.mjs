@@ -84,7 +84,23 @@
 // characters, listStart an integer from 1 to MAX_LIST_START.
 import { normalizePortableTextTable } from "@emdash-cms/admin/portable-text-table";
 import { LIMITS } from "./limits.mjs";
-import { DEST_PARENS, FIELD_CAPS, LINE_BUDGET, LINE_MARKERS, LINK_STARTS, LINK_TAIL, VALUE_CAPS, markdownDensity } from "./markdown-density.mjs";
+import {
+	DEST_PARENS,
+	FIELD_CAPS,
+	LINE_BUDGET,
+	LINE_MARKERS,
+	LINK_STARTS,
+	LINK_TAIL,
+	OTHER_SPACE_RUN,
+	PIECE_MARKERS,
+	SPACE_RUN,
+	VALUE_CAPS,
+	markdownDensity,
+	openerSpaceProblem,
+	otherSpaceProblem,
+	pieceMarkersProblem,
+	spaceRunProblem,
+} from "./markdown-density.mjs";
 import { LOGO_SIZE } from "./tool-grid.mjs";
 
 const COLOR = /^(?:#[0-9a-f]{3,8}|rgba?\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}\s*(?:,\s*(?:0|1|0?\.\d+)\s*)?\))$/i;
@@ -355,7 +371,8 @@ function markdownChars(node, type) {
 function checkMarkdown(node, type, i, out) {
 	const check = (v, field, max) => {
 		if (typeof v !== "string" || v.length > max || out.full) return;
-		const { counts, lineBreaks, destParens, lineMarkers, markerLine, linkTail, linkStarts } = markdownDensity(v);
+		const density = markdownDensity(v);
+		const { counts, lineBreaks, destParens, lineMarkers, markerLine, pieceMarkers, pieceLine, linkTail, linkStarts } = density;
 		const where = `#${i} ${type} ${field}`;
 		for (const [c, cap] of Object.entries(FIELD_CAPS)) {
 			if (counts[c] > cap) out.add(`${where}: at most ${cap} ${delimiterName(c)} (got ${counts[c]})`);
@@ -364,8 +381,12 @@ function checkMarkdown(node, type, i, out) {
 		if (lineBreaks > lines) out.add(`${where}: at most ${lines} line breaks in a field of ${v.length} characters (got ${lineBreaks})`);
 		if (destParens > DEST_PARENS[0]) out.add(`${where}: at most ${DEST_PARENS[0]} "(" in link destinations (got ${destParens})`);
 		if (lineMarkers > LINE_MARKERS) out.add(`${where}: at most ${LINE_MARKERS} list or quote markers at the start of a line (got ${lineMarkers} on line ${markerLine})`);
+		if (pieceMarkers > PIECE_MARKERS) out.add(`${where}: ${pieceMarkersProblem(pieceMarkers, pieceLine)}`);
 		if (linkTail > LINK_TAIL) out.add(`${where}: at most ${LINK_TAIL} punctuation characters or entities at the end of a link (got ${linkTail})`);
 		if (linkStarts > LINK_STARTS) out.add(`${where}: at most ${LINK_STARTS} link starts (http://, www. and the like) in one run without spaces (got ${linkStarts})`);
+		if (density.spaceRun > SPACE_RUN) out.add(`${where}: ${spaceRunProblem(density.spaceRun, density.spaceLine)}`);
+		if (density.otherSpaceRun > OTHER_SPACE_RUN) out.add(`${where}: ${otherSpaceProblem(density.otherSpaceRun, density.otherSpaceLine)}`);
+		if (density.openerSpaceLine) out.add(`${where}: ${openerSpaceProblem(density.openerSpaceLine)}`);
 		const delimiters = Object.fromEntries(Object.entries(FIELD_CAPS).map(([c, cap]) => [c, Math.min(counts[c], cap)]));
 		count(out, { delimiters, destParens: Math.min(destParens, DEST_PARENS[0]), lineCost: Math.min(lineBreaks * v.length, LINE_BUDGET[0]) });
 	};
