@@ -111,7 +111,7 @@ const isLoggedIn = !!Astro.locals.user;
 	<body>
 		<EmDashBodyStart page={pageCtx} />
 		<aside class="border-b border-border-subtle bg-surface px-4 py-2 text-center text-sm text-text-secondary" aria-label={notice.label}>
-			{notice.text}
+			{notice.before}<a href={notice.href} class="font-medium text-text underline underline-offset-2 hover:text-brand">{notice.host}</a>{notice.after}
 		</aside>
 		<header class="site-header h-(--nav-height) border-b border-border-subtle">
 			<nav class="mx-auto flex h-full max-w-[1400px] items-center gap-6 px-4 sm:px-6" aria-label={labels.main}>
