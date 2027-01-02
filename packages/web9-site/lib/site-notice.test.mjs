@@ -21,10 +21,25 @@ describe("siteNotice", () => {
 		expect(siteNotice("fr")).toBe(siteNotice("en"));
 		expect(siteNotice("constructor")).toBe(siteNotice("en"));
 	});
-	it("is rendered once by Base.astro, above the header, as plain text", () => {
+	it("cuts the sentence around the host, which links to the home page of the locale on the canonical origin", () => {
+		for (const locale of ["en", "zh-CN"]) {
+			const { before, host, after, text } = siteNotice(locale);
+			expect(host, locale).toBe(new URL(CANONICAL_ORIGIN).host);
+			expect(`${before}${host}${after}`, locale).toBe(text);
+			for (const part of [before, host, after]) expect(part, locale).not.toMatch(/[<>&]/);
+		}
+		expect(siteNotice("en").href).toBe(`${CANONICAL_ORIGIN}/`);
+		expect(siteNotice("zh-CN").href).toBe(`${CANONICAL_ORIGIN}/zh-CN/`);
+	});
+	it("is rendered once by Base.astro, above the header, with the host as a link and no markup from a string", () => {
 		const base = readFileSync(new URL("../../../src/layouts/Base.astro", import.meta.url), "utf8");
 		expect(base).toContain("const notice = siteNotice(locale);");
-		expect(base.match(/\{notice\.text\}/g)).toHaveLength(1);
-		expect(base.indexOf("{notice.text}")).toBeLessThan(base.indexOf('<header class="site-header'));
+		// One line, so that no whitespace of the template lands between the words and the link
+		const line =
+			'{notice.before}<a href={notice.href} class="font-medium text-text underline underline-offset-2 hover:text-brand">{notice.host}</a>{notice.after}';
+		expect(base.split(line)).toHaveLength(2);
+		expect(base.indexOf(line)).toBeLessThan(base.indexOf('<header class="site-header'));
+		expect(base).not.toContain("{notice.text}");
+		expect(base.match(/\{notice\.\w+\}/g).toSorted()).toEqual(["{notice.after}", "{notice.before}", "{notice.host}", "{notice.href}", "{notice.label}"]);
 	});
 });
