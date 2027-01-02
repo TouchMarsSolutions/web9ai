@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { MARKDOWN_BUDGET } from "./markdown-budget.mjs";
 import { GATED_PATTERNS, MAX_GATED_BODY_BYTES, gatedRequest, payloadTooLarge, readGatedBody, writeGateResponse } from "./write-gate.mjs";
 
 const long = (n) => "x".repeat(n);
@@ -223,6 +224,85 @@ describe("writeGateResponse: MCP", () => {
 		const message = writeGateResponse("POST", MCP, batch).body.error.message;
 		expect(message.split("; ")).toHaveLength(21);
 		expect(message.endsWith("; …")).toBe(true);
+	});
+});
+
+describe("writeGateResponse: the Markdown that core converts on the MCP endpoint", () => {
+	// Each paragraph: one delimiter and two line breaks. `within` is the most the budget takes, `over` one more.
+	const paragraphs = (n) => "*a\n\n".repeat(n);
+	const most = Math.floor(MARKDOWN_BUDGET.items / 3);
+	const within = paragraphs(most);
+	const over = paragraphs(most + 1);
+	const refusal = (where, got) =>
+		`Write rejected (spec §10): Markdown in ${where}: at most ${MARKDOWN_BUDGET.items} delimiters, line breaks and table cells per request (got ${got}); send the field as a Portable Text array instead, which is not converted`;
+
+	it("answers a content_create or content_update over the budget itself, with a JSON-RPC error", () => {
+		expect(writeGateResponse("POST", MCP, call("content_create", { collection: "docs", data: { title: "T", body: over } }))).toEqual({
+			status: 200,
+			body: { jsonrpc: "2.0", id: 7, error: { code: -32602, message: refusal("content_create data.body and 1 more string", 3 * (most + 1)) } },
+		});
+		expect(writeGateResponse("POST", MCP, call("content_update", { collection: "posts", id: "x", data: { content: over } })).body.error.message).toBe(
+			refusal("content_update data.content", 3 * (most + 1)),
+		);
+	});
+	it("lets through Markdown within the budget", () => {
+		expect(writeGateResponse("POST", MCP, call("content_create", { collection: "docs", data: { title: "T", body: within } }))).toBeNull();
+		expect(writeGateResponse("POST", MCP, call("content_update", { collection: "docs", id: "x", data: { body: "# Title\n\nText with **bold**, `code` and a [link](https://example.com).\n" } }))).toBeNull();
+	});
+	it("measures every string directly in data, whatever the field is called: the gate has no schema", () => {
+		expect(writeGateResponse("POST", MCP, call("content_create", { collection: "x", data: { anything: over } })).body.error.message).toBe(
+			refusal("content_create data.anything", 3 * (most + 1)),
+		);
+		// a long field name is cut short in the message
+		expect(writeGateResponse("POST", MCP, call("content_create", { collection: "x", data: { ["k".repeat(300)]: over } })).body.error.message.length).toBeLessThan(400);
+	});
+	it("does not measure what core does not convert", () => {
+		const block = { _type: "block", _key: "a", style: "normal", markDefs: [], children: [{ _type: "span", _key: "s", text: over, marks: [] }] };
+		for (const data of [
+			// a Portable Text array, which is the way out the refusal names
+			{ body: [block, { _type: "callout", _key: "c", body: over }] },
+			// the blocks of a blocks field: no block type has a portableText field
+			{ layout: [{ _type: "hero", title: over }] },
+			// search_text: a text field that the save hook replaces
+			{ body: within, search_text: over },
+			{ seo: { title: over }, count: 3, flag: true, none: null },
+		]) expect(writeGateResponse("POST", MCP, call("content_create", { collection: "docs", data })), JSON.stringify(Object.keys(data))).toBeNull();
+		// other tools, and other places a tool call holds a string
+		for (const message of [
+			call("content_list", { data: { body: over } }),
+			call("content_create", { collection: "docs", body: over, data: {} }),
+			call("content_create", { collection: "docs", data: over }),
+			call("content_create", { collection: "docs", data: [over] }),
+			{ jsonrpc: "2.0", id: 1, method: "tools/list", params: { name: "content_create", arguments: { data: { body: over } } } },
+		]) expect(writeGateResponse("POST", MCP, message)).toBeNull();
+	});
+	it("does not measure the REST content routes, which convert nothing", () => {
+		expect(writeGateResponse("POST", CONTENT, { data: { body: over } })).toBeNull();
+		expect(writeGateResponse("PUT", CONTENT_ID, { data: { body: over } })).toBeNull();
+	});
+	it("holds the budget for the request: the messages of a batch share it", () => {
+		const half = paragraphs(Math.floor(most / 2));
+		const create = (id) => call("content_create", { collection: "docs", data: { body: half } }, id);
+		expect(writeGateResponse("POST", MCP, [create(1), create(2)])).toBeNull();
+		const verdict = writeGateResponse("POST", MCP, [create(1), call("content_list", {}, 2), create(3), call("content_update", { id: "x", data: { body: "*a\n\n*a\n\n" } }, 4)]);
+		expect(verdict.status).toBe(400);
+		expect(verdict.body).toEqual({
+			jsonrpc: "2.0",
+			id: null,
+			error: { code: -32602, message: refusal("content_create data.body and 2 more strings", 6 * Math.floor(most / 2) + 6) },
+		});
+	});
+	it("refuses more characters than the cap without reading them, across a batch too", () => {
+		const text = "a".repeat(MARKDOWN_BUDGET.characters / 2);
+		const update = (id) => call("content_update", { id: "x", data: { body: text } }, id);
+		expect(writeGateResponse("POST", MCP, [update(1), update(2)])).toBeNull();
+		expect(writeGateResponse("POST", MCP, [update(1), update(2), update(3)]).body.error.message).toBe(
+			`Write rejected (spec §10): Markdown in content_update data.body and 2 more strings: at most ${MARKDOWN_BUDGET.characters} characters of Markdown per request (got ${1.5 * MARKDOWN_BUDGET.characters}); send the field as a Portable Text array instead, which is not converted`,
+		);
+	});
+	it("reports the budget beside the other problems of the request", () => {
+		const message = writeGateResponse("POST", MCP, call("content_create", { collection: "docs", slug: long(101), data: { body: over } })).body.error.message;
+		expect(message).toBe(`Write rejected (spec §10): content_create slug: at most 100 characters (got 101); ${refusal("content_create data.body", 3 * (most + 1)).slice("Write rejected (spec §10): ".length)}`);
 	});
 });
 

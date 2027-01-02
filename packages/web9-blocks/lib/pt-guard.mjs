@@ -10,17 +10,20 @@
 // "constructor" or "call" resolves to an inherited function and throws at render time, which takes the
 // whole page down. So every name that reaches a lookup is checked against an allow-list: block.style,
 // block.listItem, span marks and markDefs[]._type (checkBlock), and the _type of every top-level node.
-// Container content (cover.content, columns[].content, blockquoteGroup.blocks) is rendered by
-// astro-portabletext's own PortableText with only a `mark` map (cover/Columns/BlockquoteGroup.astro), whose
-// `type` map is empty: a non-block node there is hidden at best, a prototype key crashes. It may hold
-// blocks only, and each is checked like a top-level block (a fixed depth: container -> block -> span).
+// Container content (cover.content, columns[].content, blockquoteGroup.blocks) may hold blocks only, and each is
+// checked like a top-level block (a fixed depth: container -> block -> span). Since emdash 1.8 core renders container
+// content and table cells with the page's whole component map (PortableText.astro attachNestedComponents; Cover,
+// Columns, BlockquoteGroup and Table.astro), so a non-block node there would render as its component (an iframe, a
+// nested cover) and a prototype key would crash: these rules are the only thing between such a node and the page.
+// (Up to 1.3 those renderers passed a `mark` map only, so a non-block node was hidden.)
 // Table cells (core: rows[] of { _type: "tableRow", cells[] }, a cell { _type: "tableCell", content: Span[], markDefs? })
 // are walked for shape: rows and cells must be arrays of objects, a cell's content spans only, within the span and
 // mark caps below, and a table holds at most MAX_ROWS rows and MAX_CELLS written cells. Core's Table.astro renders what
 // normalizePortableTextTable returns, and that pads every row out to the grid width (a colspan counts for up to 100
 // columns) and turns empty content into one empty span, so a few hundred bytes can render thousands of cells. So a table
-// is also run through that normalizer (same module and specifier as Table.astro, which is a dependency of emdash and
-// pinned with it): a table core cannot lay out is rejected (that covers mark names and markDefs in cells), the grid it
+// is also run through that normalizer (the module Table.astro uses, a dependency of emdash and pinned with it: since
+// emdash 1.8 it lives in @emdash-cms/internal-utils/portable-text-table, and @emdash-cms/admin/portable-text-table,
+// which this file imports, re-exports it): a table core cannot lay out is rejected (that covers mark names and markDefs in cells), the grid it
 // fills (width × height) is capped at MAX_CELLS, and the spans it renders, padding included, are counted on that grid.
 // The normalizer de-duplicates keys with a linear suffix scan per key (reserveKey), so repeated keys cost quadratic time
 // at render: a table whose own, row or cell `_key`s repeat is rejected, and that check runs before the normalizer.
@@ -51,8 +54,10 @@
 // it must be a string when present: link markDef href (marks/Link.astro:21), button.url (Button.astro:21),
 // buttons[].url (Buttons.astro maps Button), file.url (File.astro:21), embed.url (astro/Embed.astro),
 // tool_grid tools[].url and tools[].logo (astro/ToolGrid.astro: the link's href and the logo img's src).
-// Image values (an `image` field, `darkVariant`, PT image and gallery images) are checked for the colour and
-// blurhash fields that core renderers paste into style or decode: a blurhash the decoder rejects throws (validBlurhash).
+// Image values (an `image` field and its `darkVariant`, PT image and gallery images, and since emdash 1.8 a PT image's
+// `darkVariant`, which core's Image.astro renders as a second image) are checked for the colour and blurhash fields
+// that core renderers paste into style or decode: a blurhash the decoder rejects throws (validBlurhash), and a colour
+// must pass COLOR before a core renderer reads it.
 // An `image` value also carries meta, a free-form record. EmDashImage.astro reads meta.dominantColor and
 // meta.blurhash as fallbacks and builds the src from meta.storageKey in a template string (media/url.ts), which
 // throws for an object without a callable toString; so meta.storageKey must be a string when present.
@@ -117,8 +122,8 @@ const BUTTON_STYLE = oneOf("default", "outline", "fill");
 const BASE83 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz#$%*+,-.:;=?@[]^_{|}~";
 /**
  * True exactly when the decoder core renders with accepts `v`; a throw there is a 500. Image.astro, Gallery.astro and
- * EmDashImage.astro call @unpic/placeholder's blurhashToImageCssString (0.1.2), which runs blurhash's decode(v, 8, 8)
- * (2.0.5). decode throws only in its validator: a falsy or shorter than 6 string, or a length other than
+ * EmDashImage.astro call @unpic/placeholder's blurhashToDataUri (0.1.2; up to emdash 1.3 blurhashToImageCssString, which
+ * wraps it), which runs blurhash's decode(v, 8, 8) (2.0.5). decode throws only in its validator: a falsy or shorter than 6 string, or a length other than
  * 4 + 2 × numX × numY, both read from the first character (one outside the alphabet reads as -1, so it asks for length 4
  * and always throws). Every other character is read with indexOf, an unknown one as -1: wrong pixels, never a throw; the
  * BMP and base64 steps that follow take bytes only. So this is the decoder's own test without the decode (133 µs per 9×9
@@ -217,6 +222,11 @@ const RULES = {
 		"asset.meta.dominantColor": COLOR_OK,
 		blurhash: validBlurhash,
 		"asset.meta.blurhash": validBlurhash,
+		// core's sanitizeImageDarkVariant (content/converters/image-dark-variant.ts, emdash 1.8) reads these four
+		"darkVariant.dominantColor": COLOR_OK,
+		"darkVariant.asset.dominantColor": COLOR_OK,
+		"darkVariant.blurhash": validBlurhash,
+		"darkVariant.asset.blurhash": validBlurhash,
 	},
 	gallery: {
 		columns: integerIn(1, 6),
@@ -500,7 +510,7 @@ function containerLists(node, type) {
 const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 
 /**
- * More than MAX_RECORD_KEYS own enumerable keys: core's safeFields (portable-text-table.js:494) runs a regex over every
+ * More than MAX_RECORD_KEYS own enumerable keys: core's safeFields (internal-utils portable-text-table.mjs:490) runs a regex over every
  * key of a table, row, cell or markDef record and copies it. for…in returns at the first key past the cap, though V8
  * lists every key of a huge record first (about what Object.keys costs, far less than safeFields).
  */

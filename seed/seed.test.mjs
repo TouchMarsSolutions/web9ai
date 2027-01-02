@@ -56,4 +56,12 @@ describe("seed/seed.json", () => {
 			});
 		}
 	});
+	it("gives the Markdown write budget what it assumes: no portableText field in a block type, search_text a text field", () => {
+		// packages/web9-site/lib/markdown-budget.mjs measures the strings directly in `data` and leaves out search_text
+		for (const type of seed.blockTypes) {
+			for (const version of type.versions) expect(version.fields.filter((f) => f.type === "portableText"), `${type.slug} v${version.version}`).toEqual([]);
+		}
+		const searchText = seed.collections.flatMap((c) => c.fields.filter((f) => f.slug === "search_text").map((f) => [c.slug, f.type]));
+		expect(searchText.sort()).toEqual([["docs", "text"], ["pages", "text"], ["posts", "text"]]);
+	});
 });

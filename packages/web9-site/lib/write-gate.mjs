@@ -8,14 +8,18 @@
 // disagree, while the matched pattern is by construction the route that runs. Pure: the middleware passes the method,
 // the pattern and the parsed JSON body (readGatedBody only reads the stream it is given). Anything the gate cannot read
 // (a body that is not JSON, an unknown route or tool) passes through to core, which validates it. A body over
-// MAX_GATED_BODY_BYTES is the exception: core refuses only a declared Content-Length (a chunked body is read with no
-// cap), so on a gated route the gate answers it itself with payloadTooLarge instead of handing it on unread.
-import { LIMITS, lengthProblem } from "../../web9-blocks/lib/limits.mjs";
+// MAX_GATED_BODY_BYTES is the exception: the gate buffers the body before the route reads it, so it caps its own read
+// at core's limit and answers a larger body itself with payloadTooLarge instead of handing it on unread. (core counts
+// the bytes it reads since emdash 1.8, api/request-body.ts; before, it refused only a declared Content-Length.)
+// On the MCP endpoint the gate also holds the Markdown that content_create and content_update hand to core's
+// Markdown converter to a budget per request (markdown-budget.mjs).
+import { LIMITS, clampText, lengthProblem } from "../../web9-blocks/lib/limits.mjs";
+import { convertedStrings, markdownBudgetProblems } from "./markdown-budget.mjs";
 
 /**
- * core's parseBody limit (emdash api/parse.ts MAX_BODY_SIZE). core enforces it only on a declared Content-Length; a
- * chunked body is parsed with no cap. So the gate reads a body up to this size, and on a gated route answers a larger
- * one with payloadTooLarge instead of passing it on unchecked.
+ * core's parseBody limit (emdash api/request-body.ts DEFAULT_REQUEST_BODY_BYTES; no gated route passes another). The
+ * gate reads a body up to this size, and on a gated route answers a larger one with payloadTooLarge instead of passing
+ * it on unchecked.
  */
 export const MAX_GATED_BODY_BYTES = 10 * 1024 * 1024;
 
@@ -97,6 +101,20 @@ function messageProblems(message) {
 	return typeof name === "string" ? toolProblems(name, args).map((p) => `${name} ${p}`) : [];
 }
 
+/** The MCP tools whose `data` core converts from Markdown (emdash mcp/server.ts convertWriteData). */
+const CONVERTING_TOOLS = new Set(["content_create", "content_update"]);
+const MAX_KEY_SHOWN = 40;
+
+/** The strings the tools/call messages of one request hand to core's Markdown converter, as [name, string] pairs. */
+function markdownFields(messages) {
+	return messages.flatMap((message) => {
+		if (!isRecord(message) || message.method !== "tools/call" || !isRecord(message.params)) return [];
+		const { name, arguments: args } = message.params;
+		if (!CONVERTING_TOOLS.has(name) || !isRecord(args)) return [];
+		return convertedStrings(args.data).map(([key, text]) => [`${name} data.${clampText(key, MAX_KEY_SHOWN)}`, text]);
+	});
+}
+
 const rejected = (problems) =>
 	`Write rejected (spec §10): ${problems.slice(0, MAX_SHOWN).join("; ")}${problems.length > MAX_SHOWN ? "; …" : ""}`;
 
@@ -108,13 +126,15 @@ export function gatedRequest(method, routePattern) {
 /**
  * The gate's answer to a request whose body parsed as `body`: null lets it through; otherwise `{ status, body }` to
  * send as JSON in the route's place. REST: 400 in core's error shape. MCP: a JSON-RPC error (-32602, invalid params),
- * with HTTP 200 and the request's id for one message, HTTP 400 and id null for a batch.
+ * with HTTP 200 and the request's id for one message, HTTP 400 and id null for a batch. The Markdown budget is of the
+ * whole request: the messages of a batch share it, since core converts them all in the one request.
  */
 export function writeGateResponse(method, routePattern, body) {
 	if (!gatedRequest(method, routePattern)) return null;
 	if (routePattern === MCP) {
 		const batch = Array.isArray(body);
-		const problems = (batch ? body : [body]).flatMap(messageProblems);
+		const messages = batch ? body : [body];
+		const problems = [...messages.flatMap(messageProblems), ...markdownBudgetProblems(markdownFields(messages))];
 		if (!problems.length) return null;
 		const id = !batch && (typeof body.id === "string" || typeof body.id === "number") ? body.id : null;
 		return { status: batch ? 400 : 200, body: { jsonrpc: "2.0", id, error: { code: -32602, message: rejected(problems) } } };
@@ -130,7 +150,8 @@ const MCP_SDK_MAX_BODY_BYTES = 4 * 1024 * 1024;
 
 /**
  * The gate's 413 for a body over MAX_GATED_BODY_BYTES (a declared Content-Length or a stream that ran past it), in the
- * shape of what the route would have answered: core's apiError for a REST route (api/parse.ts), the MCP SDK's JSON-RPC
+ * shape of what the route would have answered: core's apiError for a REST route (api/request-body.ts
+ * bodyTooLargeResponse), the MCP SDK's JSON-RPC
  * 413 for the MCP endpoint (webStandardStreamableHttp.js, createJsonErrorResponse(413, -32000, ...), with its 4 MiB limit
  * in the message).
  */
@@ -147,8 +168,8 @@ export function payloadTooLarge(routePattern) {
 /**
  * The text of a request body stream (null: no body, read as ""), without a leading byte order mark (which would make
  * JSON.parse throw and the gate fail open), or null as soon as more than MAX_GATED_BODY_BYTES have arrived, without
- * buffering the rest, whether or not a Content-Length was declared. The caller must not pass such a body on: core caps
- * only a declared length, so on a gated route the middleware answers it with payloadTooLarge.
+ * buffering the rest, whether or not a Content-Length was declared. The caller must not pass such a body on unread: on
+ * a gated route the middleware answers it with payloadTooLarge.
  * @param {ReadableStream<Uint8Array> | null} body
  * @returns {Promise<string | null>}
  */

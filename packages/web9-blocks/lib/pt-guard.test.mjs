@@ -144,6 +144,15 @@ describe("guardPortableText: rules and boundaries", () => {
 		expect(one({ _type: "image", _key: "i", asset: { meta: { blurhash: "x" } } })).toEqual(["#0 image asset.meta.blurhash"]);
 		expect(one({ _type: "image", _key: "i", blurhash: HASH, asset: { meta: { blurhash: HASH } } })).toEqual([]);
 	});
+	it("checks the same fields on a PT image's darkVariant, which core renders since emdash 1.8", () => {
+		const dark = (darkVariant) => one({ _type: "image", _key: "i", asset: { _ref: "x" }, darkVariant });
+		expect(dark({ asset: { _ref: "y" }, blurhash: "x" })).toEqual(["#0 image darkVariant.blurhash"]);
+		expect(dark({ asset: { _ref: "y", blurhash: "x" } })).toEqual(["#0 image darkVariant.asset.blurhash"]);
+		expect(dark({ asset: { _ref: "y", dominantColor: "red;position:fixed" } })).toEqual(["#0 image darkVariant.asset.dominantColor"]);
+		expect(dark({ asset: { _ref: "y" }, dominantColor: "var(--a)" })).toEqual(["#0 image darkVariant.dominantColor"]);
+		expect(dark({ asset: { _ref: "y", url: "https://example.com/b.png", blurhash: HASH, dominantColor: "#000" }, blurhash: HASH, dominantColor: "rgb(1,2,3)" })).toEqual([]);
+		for (const none of [null, "x", [], { asset: null }]) expect(dark(none)).toEqual([]);
+	});
 	it("checks gallery colour and blurhash fields", () => {
 		expect(one({ _type: "gallery", _key: "g", images: [{ asset: { meta: { dominantColor: "url(//x)" } } }] })).toEqual(["#0 gallery images[].asset.meta.dominantColor"]);
 		expect(one({ _type: "gallery", _key: "g", images: [{ blurhash: "x" }, { asset: { meta: { blurhash: "x" } } }] })).toEqual([
